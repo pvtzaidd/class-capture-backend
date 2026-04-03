@@ -53,7 +53,7 @@ IMPORTANT: Return ONLY raw JSON. Do not use Markdown formatting like ```json.
 
 @app.get("/")
 def home():
-    return {"status": "Backend is running", "ai_model": "Gemini 1.5 Flash"}
+    return {"status": "Backend is running", "active": True}
 
 @app.post("/upload")
 async def analyze_image(file: UploadFile = File(...)):
@@ -61,45 +61,58 @@ async def analyze_image(file: UploadFile = File(...)):
         contents = await file.read()
         image = Image.open(io.BytesIO(contents))
         
-        # Use the most reliable production model directly
-        model = genai.GenerativeModel("gemini-2.5-flash")
-        
-        print(f"🔄 Processing image with gemini-1.5-flash...")
-        response = model.generate_content([SYSTEM_PROMPT, image])
-        
-        # --- ROBUST JSON CLEANING ---
-        raw_text = response.text.strip()
-        
-        # Remove Markdown code blocks if present
-        if raw_text.startswith("```"):
-            lines = raw_text.splitlines()
-            # Remove first line if it's ``` or ```json
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            # Remove last line if it's ```
-            if lines and lines[-1].startswith("```"):
-                lines = lines[:-1]
-            clean_text = "\n".join(lines).strip()
-        else:
-            clean_text = raw_text
+        # --- SMART MODEL DISCOVERY ---
+        print("🔍 Scanning for available models...")
+        available_models = []
+        try:
+            for m in genai.list_models():
+                if 'generateContent' in m.supported_generation_methods:
+                    name = m.name.replace("models/", "")
+                    available_models.append(name)
+            
+            # Prioritize 'flash' models for speed, then 'pro'
+            available_models.sort(key=lambda x: "flash" not in x)
+        except Exception as e:
+            print(f"⚠️ Listing failed, using defaults: {e}")
+            available_models = ["gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-pro-latest"]
 
-        # Final check for escape characters
-        if "\\" in clean_text and "\\\\" not in clean_text:
-            clean_text = clean_text.replace("\\", "\\\\")
+        print(f"📋 Trying these models: {available_models[:5]}")
 
-        print(f"✅ SUCCESS: Data parsed")
-        return json.loads(clean_text)
+        last_error = None
+        for model_name in available_models:
+            # Skip preview-tts or specialized models that might fail image input
+            if "tts" in model_name or "embed" in model_name:
+                continue
 
-    except json.JSONDecodeError as je:
-        print(f"❌ JSON Parsing Failed. Raw output: {raw_text}")
-        raise HTTPException(status_code=500, detail="AI returned malformed data. Try a clearer image.")
+            print(f"🔄 Attempting with: {model_name}...")
+            try:
+                model = genai.GenerativeModel(model_name)
+                response = model.generate_content([SYSTEM_PROMPT, image])
+                
+                # Cleanup Response
+                raw_text = response.text.strip()
+                if "```json" in raw_text:
+                    clean_text = raw_text.split("```json")[1].split("```")[0].strip()
+                elif "```" in raw_text:
+                    clean_text = raw_text.split("```")[1].split("```")[0].strip()
+                else:
+                    clean_text = raw_text
+
+                print(f"✅ SUCCESS using: {model_name}")
+                return json.loads(clean_text)
+
+            except Exception as e:
+                print(f"⚠️ Model {model_name} failed: {str(e)}")
+                last_error = e
+                continue
+
+        raise HTTPException(status_code=500, detail=f"All models failed. Last error: {str(last_error)}")
+
     except Exception as e:
         print(f"❌ CRITICAL ERROR: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
- 
+
 if __name__ == "__main__":
     import uvicorn
-    import os 
-    
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run(app, host="0.0.0.0", port=port)

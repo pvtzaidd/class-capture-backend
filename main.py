@@ -30,9 +30,8 @@ app.add_middleware(
 )
 
 # --- THE AI PROMPT ---
-# This instruction tells the AI exactly what to do with the image.
 SYSTEM_PROMPT = """
-You are an expert AI tutor. Analyze the provided image (which may be handwritten notes, a whiteboard, or a textbook page).
+You are an expert AI tutor. Analyze the provided image of study notes.
 Extract the key concepts and return a JSON object with exactly two fields:
 
 1. "summary": A concise, bullet-point summary of the content (use emojis for bullet points).
@@ -62,75 +61,45 @@ async def analyze_image(file: UploadFile = File(...)):
         contents = await file.read()
         image = Image.open(io.BytesIO(contents))
         
-        prompt = """
-        You are an expert AI Tutor. Analyze this image of study notes.
-        1. Create a concise 'summary' (max 4 sentences).
-        2. Create a 'quiz' with 3 multiple-choice questions.
-        IMPORTANT: Return RAW JSON ONLY. No Markdown. No backslashes.
-        Format: {"summary": "...", "quiz": [{"question": "...", "options": [], "answer": "..."}]}
-        """
-
-        # --- 1. SMART AUTO-DISCOVERY ---
-        print("🔍 Scanning for available models...")
-        available_models = []
-        try:
-            # Get all models that support generating content
-            for m in genai.list_models():
-                if 'generateContent' in m.supported_generation_methods:
-                    name = m.name.replace("models/", "")
-                    available_models.append(name)
-        except Exception as e:
-            print(f"⚠️ Could not list models: {e}")
-            # Fallback list if discovery fails
-            available_models = ["gemini-flash-latest", "gemini-1.5-flash-latest", "gemini-pro-latest"]
-
-        # Sort to prefer "Flash" and "1.5" (Fastest & Most Reliable) first
-        # We want to avoid "Pro" or "Exp" if possible to avoid limits
-        available_models.sort(key=lambda x: "flash" not in x) 
+        # Use the most reliable production model directly
+        model = genai.GenerativeModel("gemini-1.5-flash")
         
-        print(f"📋 Found models: {available_models[:5]}...") # Print top 5
-
-        # --- 2. LOOP: Try found models ---
-        last_error = None
+        print(f"🔄 Processing image with gemini-1.5-flash...")
+        response = model.generate_content([SYSTEM_PROMPT, image])
         
-        for model_name in available_models:
-            # Skip the ones we KNOW are blocked based on your logs
-            if "2.0" in model_name or "exp" in model_name: 
-                continue
+        # --- ROBUST JSON CLEANING ---
+        raw_text = response.text.strip()
+        
+        # Remove Markdown code blocks if present
+        if raw_text.startswith("```"):
+            lines = raw_text.splitlines()
+            # Remove first line if it's ``` or ```json
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            # Remove last line if it's ```
+            if lines and lines[-1].startswith("```"):
+                lines = lines[:-1]
+            clean_text = "\n".join(lines).strip()
+        else:
+            clean_text = raw_text
 
-            print(f"🔄 Trying model: {model_name}...")
-            try:
-                model = genai.GenerativeModel(model_name)
-                response = model.generate_content([prompt, image])
-                
-                print(f"✅ SUCCESS using: {model_name}")
-                
-                # CLEAN UP RESPONSE
-                raw_text = response.text
-                clean_text = raw_text.replace("```json", "").replace("```", "").strip()
-                if "\\" in clean_text: clean_text = clean_text.replace("\\", "\\\\")
-                
-                return json.loads(clean_text)
+        # Final check for escape characters
+        if "\\" in clean_text and "\\\\" not in clean_text:
+            clean_text = clean_text.replace("\\", "\\\\")
 
-            except Exception as e:
-                # If it's a "Not Found" or "Limit" error, just try the next one
-                print(f"⚠️ Failed ({model_name}): {str(e)}")
-                last_error = e
-                continue 
+        print(f"✅ SUCCESS: Data parsed")
+        return json.loads(clean_text)
 
-        print("❌ ALL MODELS FAILED.")
-        raise HTTPException(status_code=500, detail=f"All models failed. Last error: {str(last_error)}")
-
+    except json.JSONDecodeError as je:
+        print(f"❌ JSON Parsing Failed. Raw output: {raw_text}")
+        raise HTTPException(status_code=500, detail="AI returned malformed data. Try a clearer image.")
     except Exception as e:
         print(f"❌ CRITICAL ERROR: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
  
 if __name__ == "__main__":
     import uvicorn
-    import os  # Essential for reading cloud environment variables
+    import os 
     
-    # Get the PORT from the environment (Cloud), or use 8000 (Localhost)
     port = int(os.environ.get("PORT", 8000))
-    
-    # Run the app on 0.0.0.0 (required for Cloud) and the dynamic port
     uvicorn.run(app, host="0.0.0.0", port=port)

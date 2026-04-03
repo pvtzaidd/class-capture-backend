@@ -62,7 +62,7 @@ async def analyze_image(file: UploadFile = File(...)):
         image = Image.open(io.BytesIO(contents))
         
         # Use the most reliable production model directly
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        model = genai.GenerativeModel("gemini-2.5-flash")
         
         print(f"🔄 Processing image with gemini-1.5-flash...")
         response = model.generate_content([SYSTEM_PROMPT, image])
